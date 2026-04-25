@@ -1,0 +1,276 @@
+#include <iostream>
+#include <Windows.h>
+#include <fstream>
+#include <vector>
+#include <complex>
+#include <sstream>
+#include <stdexcept>
+#include <algorithm>
+#include <cmath>
+
+using namespace std;
+
+class Riccati_ADI {
+private:
+    int N, M, MAX_K;
+    vector<vector<double>> E, A, P, B, Z;
+    vector<complex<double>> tau;
+
+    void readMatrixFromFile(const string& filename, vector<vector<double>>& matrix, int& rows, int& cols)
+    {
+        //Функция чтения вещественной матрицы
+        ifstream file(filename);
+        if (!file.is_open())
+        {
+            throw runtime_error("Couldn't open the file " + filename);
+        }
+
+        string line;
+        vector<vector<double>> temp;
+        while (getline(file, line))
+        {
+            //Удаление комментариев
+            size_t pos = line.find('#');
+            if (pos != string::npos) line = line.substr(0, pos);
+
+            //Пропуск пустых строк
+            if (line.find_first_not_of(" \t\r\n") == string::npos) continue;
+
+            istringstream iss(line);
+            vector<double> row;
+            double value;
+            while (iss >> value) row.push_back(value);
+
+            if (!row.empty()) temp.push_back(row);
+        }
+
+        if (temp.empty())
+        {
+            throw runtime_error("file " + filename + " is empty or incorrect format.");
+        }
+
+        rows = temp.size();
+        cols = temp[0].size();
+
+        //Проверка на одинаковое количество столбцов
+        for (const auto& row : temp)
+        {
+            if ((int)row.size() != cols)
+            {
+                throw runtime_error("Uneven number of elements in the lines of the file " + filename);
+            }
+        }
+
+        matrix = temp;
+        file.close();
+    }
+
+    void readTauFromFile(const string& filename)
+    {
+        //Чтение параметров tau из файла
+        ifstream file(filename);
+        if (!file.is_open())
+        {
+            throw runtime_error("Couldn't open the file " + filename);
+        }
+
+        string line;
+        vector<complex<double>> temp;
+        while (getline(file, line)) {
+            size_t pos = line.find('#');
+            if (pos != string::npos) line = line.substr(0, pos);
+            if (line.find_first_not_of(" \t\r\n") == string::npos) continue;
+
+            istringstream iss(line);
+            double re = 0.0, im = 0.0;
+            iss >> re;
+            if (!(iss >> im)) im = 0.0; //если не указана мнимая часть
+            temp.push_back(complex<double>(re, im));
+        }
+
+        if (temp.empty())
+        {
+            throw runtime_error("file " + filename + " is empty or incorrect format.");
+        }
+
+        tau = temp;
+        MAX_K = (int)tau.size();
+        file.close();
+    }
+
+    void multiplyMatrices(const vector<vector<double>>& a,
+                          const vector<vector<double>>& b,
+                          vector<vector<double>>& result) const
+    //Умножение матриц
+    {
+        int rows = a.size();
+        int cols = b[0].size();
+        int common = a[0].size();
+
+        result.assign(rows, vector<double>(cols, 0.0));
+        for (int i = 0; i < rows; ++i)
+            for (int j = 0; j < cols; ++j)
+                for (int k = 0; k < common; ++k)
+                    result[i][j] += a[i][k] * b[k][j];
+    }
+
+    void solveLinearSystem(vector<vector<double>> A,
+                           const vector<vector<double>>& B,
+                           vector<vector<double>>& X)
+    //Решение СЛАУ методом Гаусса
+    {
+        int n = A.size();
+        int m = B[0].size();
+        X.assign(n, vector<double>(m, 0.0));
+
+        vector<vector<double>> tmpA = A;
+        for (int col = 0; col < m; ++col)
+        {
+            vector<double> tmpB(n);
+            for (int i = 0; i < n; ++i)
+                tmpB[i] = B[i][col];
+
+            //Прямой ход
+            for (int i = 0; i < n; ++i)
+            {
+                int maxRow = i;
+                for (int k = i + 1; k < n; ++k)
+                    if (abs(tmpA[k][i]) > abs(tmpA[maxRow][i]))
+                        maxRow = k;
+
+                swap(tmpA[i], tmpA[maxRow]);
+                swap(tmpB[i], tmpB[maxRow]);
+
+                for (int k = i + 1; k < n; ++k)
+                {
+                    double factor = tmpA[k][i] / tmpA[i][i];
+                    for (int j = i; j < n; ++j)
+                        tmpA[k][j] -= factor * tmpA[i][j];
+                    tmpB[k] -= factor * tmpB[i];
+                }
+            }
+
+            //Обратный ход
+            for (int i = n - 1; i >= 0; --i)
+            {
+                X[i][col] = tmpB[i];
+                for (int j = i + 1; j < n; ++j)
+                    X[i][col] -= tmpA[i][j] * X[j][col];
+                X[i][col] /= tmpA[i][i];
+            }
+        }
+    }
+
+public:
+    Riccati_ADI(const string& e_file,
+                const string& a_file,
+                const string& p_file,
+                const string& b_file,
+                const string& tau_file) {
+        int rE, cE, rA, cA, rP, cP, rB, cB;
+
+        readMatrixFromFile(e_file, E, rE, cE);
+        readMatrixFromFile(a_file, A, rA, cA);
+        readMatrixFromFile(p_file, P, rP, cP);
+        readMatrixFromFile(b_file, B, rB, cB);
+        readTauFromFile(tau_file);
+
+        // Проверка согласованности размеров
+        if (rE != rA || cE != cA || rA != rP || cA != cP)
+            throw runtime_error("The sizes of the matrices E, A, P must match!");
+
+        if (rE != rB)
+            throw runtime_error("The number of rows in B must match the size of E and A!");
+
+        N = rE;
+        M = cB;
+    }
+
+    void LR_ADI()
+    //Основной алгоритм LR-ADI
+    {
+        Z.assign(N, vector<double>(MAX_K * M, 0.0));
+
+        vector<vector<double>> PB;
+        multiplyMatrices(P, B, PB);
+
+        // Первый шаг
+        double alpha = sqrt(-2.0 * tau[0].real());
+        vector<vector<double>> EA = E;
+        for (int i = 0; i < N; ++i)
+            for (int j = 0; j < N; ++j)
+                EA[i][j] += tau[0].real() * A[i][j];
+
+        vector<vector<double>> Z1;
+        solveLinearSystem(EA, PB, Z1);
+
+        for (int i = 0; i < N; ++i)
+            for (int j = 0; j < M; ++j)
+                Z[i][j] = alpha * Z1[i][j];
+
+        // Остальные шаги
+        for (int k = 1; k < MAX_K; ++k)
+        {
+            double beta = sqrt(-tau[k].real() / -tau[k - 1].real());
+
+            vector<vector<double>> EA_k = E;
+            for (int i = 0; i < N; ++i)
+                for (int j = 0; j < N; ++j)
+                    EA_k[i][j] += tau[k].real() * A[i][j];
+
+            vector<vector<double>> invA;
+            solveLinearSystem(EA_k, A, invA);
+
+            vector<vector<double>> Z_prev(N, vector<double>(M));
+            for (int i = 0; i < N; ++i)
+                for (int j = 0; j < M; ++j)
+                    Z_prev[i][j] = Z[i][(k - 1) * M + j];
+
+            vector<vector<double>> AZ;
+            multiplyMatrices(invA, Z_prev, AZ);
+
+            double coeff = (-(tau[k - 1] + tau[k])).real();
+            vector<vector<double>> W(N, vector<double>(M));
+            for (int i = 0; i < N; ++i)
+                for (int j = 0; j < M; ++j)
+                    W[i][j] = Z_prev[i][j] + coeff * AZ[i][j];
+
+            for (int i = 0; i < N; ++i)
+                for (int j = 0; j < M; ++j)
+                    Z[i][k * M + j] = beta * W[i][j];
+        }
+    }
+
+    void writeSolution(const string& filename)
+    {
+        ofstream file(filename);
+        if (!file.is_open())
+        {
+            throw runtime_error("Failed to create a file " + filename);
+        }
+
+        file << "Result (low rank Cholesky factor Z):\n";
+        for (const auto& row : Z)
+        {
+            for (double val : row)
+                file << val << '\t';
+            file << '\n';
+        }
+
+        file.close();
+        cout << "The results are recorded in " << filename << endl;
+    }
+};
+
+int main()
+{
+    try {
+        Riccati_ADI solver("E.txt", "A.txt", "P.txt", "B.txt", "tau.txt");
+        solver.LR_ADI();
+        solver.writeSolution("result.txt");
+    } catch (const exception& e) {
+        cerr << "Error: " << e.what() << endl;
+        return 1;
+    }
+    return 0;
+}
